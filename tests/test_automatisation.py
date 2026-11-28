@@ -1,4 +1,4 @@
-"""L'automatisation d'alerte : bonne personne, bons téléphones, jours travaillés seulement."""
+"""L'automatisation d'alerte : bonne personne, bons téléphones ; les jours viennent du trajet."""
 
 from pathlib import Path
 
@@ -55,10 +55,11 @@ async def test_automatisation(hass: HomeAssistant):
     assert appels[1].data["title"] == "✅ Travail (départ 8 h 00) : trafic normal"
     assert appels[1].data["message"] == "Plus aucune perturbation sur Bus 192 → RER B."
 
+    # Week-end ou jour férié coché dans le trajet : l'automatisation ne refiltre pas les jours.
     hass.states.async_set("binary_sensor.workday_sensor", "off")
     hass.bus.async_fire("transports_idf_alerte", DONNEES)
     await hass.async_block_till_done()
-    assert len(appels) == 2
+    assert len(appels) == 3
 
 
 async def test_depart_anticipe(hass: HomeAssistant):

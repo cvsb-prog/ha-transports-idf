@@ -5,6 +5,10 @@ numérotation [SemVer](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
+### Corrigé
+
+- Automatisation d'exemple : plus de condition « jour travaillé » (`binary_sensor.workday_sensor`). Elle bloquait les trajets réglés aussi le week-end ou les jours fériés ; les jours viennent déjà du trajet.
+
 ## [1.1.0b13] - 2026-11-27
 
 Pré-version de test.
