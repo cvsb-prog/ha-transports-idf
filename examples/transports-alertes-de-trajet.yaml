@@ -1,18 +1,16 @@
 alias: Transports – alertes de trajet
 description: >-
-  Les jours travaillés, prévient la personne d'un trajet (sur ses téléphones
+  Prévient la personne d'un trajet (sur ses téléphones
   uniquement) pendant la veille du trajet : ligne de l'itinéraire perturbée
   (correspondances comprises), retour à la normale, départ à avancer pour
   arriver à l'heure (ou retard à une étape), « pars à … » 10 min avant le
-  départ conseillé, puis, en route, chaque nouvelle prévision d'arrivée. L'intégration Transports IDF envoie l'événement ; tout le reste est ici.
+  départ conseillé, puis, en route, chaque nouvelle prévision d'arrivée. Les jours viennent du trajet (jours cochés, jours fériés
+  compris ou non) : l'intégration Transports IDF n'envoie l'événement que
+  ces jours-là ; tout le reste est ici.
 mode: queued
 triggers:
   - trigger: event
     event_type: transports_idf_alerte
-conditions:
-  - condition: state
-    entity_id: binary_sensor.workday_sensor
-    state: "on"
 actions:
   - variables:
       d: "{{ trigger.event.data }}"
