@@ -5,173 +5,37 @@ numérotation [SemVer](https://semver.org/lang/fr/).
 
 ## [Non publié]
 
-### Corrigé
+## [1.1.0] - 2026-11-29
 
-- Automatisation d'exemple : plus de condition « jour travaillé » (`binary_sensor.workday_sensor`). Elle bloquait les trajets réglés aussi le week-end ou les jours fériés ; les jours viennent déjà du trajet.
-
-## [1.1.0b13] - 2026-11-27
-
-Pré-version de test.
-
-### Modifié
-
-- Notifications : chaque lieu est nommé une fois, là où on y va. « Pars de <départ> », « 🚶 8 min jusqu'à <gare> », « 8 h 39 RER B → <gare d'arrivée> (9 h 05) » (la gare de départ n'est plus répétée), « ⏸ 5 min, reprise 8 h 25 » et, pour finir, « 🚶 5 min → <destination> ».
-
-## [1.1.0b12] - 2026-11-26
-
-Pré-version de test.
-
-### Modifié
-
-- Notifications plus courtes : l'itinéraire détaillé n'a plus de lignes « Départ / Arrivée » ni de lieux répétés (« 🚶 5 min » puis « 8 h 07 Bus 192 Les Blagis → … » ; une correspondance au même arrêt ne le renomme pas).
-- Événement : le conseil porte `duree_min` et `parcours` (lignes et correspondances, sans la durée).
-- Automatisation d'exemple : « pars à » et « nouvelle prévision » commencent par « Arrivée 9 h 11 (58 min) · lignes · direct » (ou « Arrivée 9 h 16 (+5 min) » en retard) et ne répètent plus l'arrivée en pied ; l'itinéraire de rechange donne ses heures de départ et d'arrivée.
-
-## [1.1.0b11] - 2026-11-25
-
-Pré-version de test.
+Trajets à étapes, suivi du trajet jusqu'à l'arrivée, notifications revues. À installer à la place de la 1.0.0 : les trajets existants sont repris tels quels. Reprends ton automatisation d'alertes à partir de `examples/transports-alertes-de-trajet.yaml`.
 
 ### Ajouté
 
-- Carte, trajet à étapes : sous les départs prévus, une ligne « maintenant, sans les étapes » (en partant maintenant, tout droit vers la destination).
-
-### Corrigé
-
-- Trajet à étapes, départs « au départ de maintenant » (carte) : on garde les horaires du jour quand ils partent plus tard, au lieu de partir tout de suite pour attendre des heures à une étape (durée affichée de 21 h 46 la nuit).
-- Carte : l'écart avec l'itinéraire préféré est une différence d'heure d'arrivée ; il s'affiche « arrivée 7 min plus tard / plus tôt » au lieu de « 7 min plus long / plus rapide » (faux quand les départs diffèrent).
-
-## [1.1.0b10] - 2026-11-24
-
-Pré-version de test.
-
-### Ajouté
-
-- Suivi du trajet après le rappel « pars à … » : le départ est alors supposé respecté et figé. En route, l'arrivée est recalculée depuis ce départ quand les perturbations changent (toutes les 6 min tant qu'une perturbation est en cours), et chaque nouvelle prévision est annoncée (nouveau type d'événement `prevision`, champ `en_route`).
-- La veille dure jusqu'à l'arrivée prévue + 15 min.
-- Trajet : les zones de Home Assistant (la maison comprise) sont proposées comme destination ou étape, après les lieux trouvés. Un trajet peut donc partir d'un lieu et arriver à la maison.
+- Trajets à étapes : un trajet est une suite de points (départ, étapes, destination). Pour chacun : façon d'y aller (transports, à pied, à vélo, en voiture), fenêtres d'arrivée et de départ (à partir de, avant, entre), temps minimum sur place, jours de l'étape, itinéraire habituel du tronçon en transports (ou « le plus rapide à chaque fois »). Les zones de Home Assistant (la maison comprise) peuvent servir de destination ou d'étape : un trajet peut partir d'un lieu et arriver à la maison.
+- Formulaire des trajets en menu (ajouter, modifier, supprimer, déplacer une étape ; nom, personne, jours ; terminer), avec le résumé du trajet en tête.
+- Calcul des trajets à étapes : départ planifié le plus tard possible, enchaînement sans attente inutile, vérifié tronçon par tronçon avec PRIM. Borne intenable : rien n'est sauté ni raccourci, retard le plus petit possible, point bloquant indiqué. Perturbations surveillées sur tous les tronçons.
+- Capteur du trajet : heures et écarts à chaque point (`horaires`, `possible`). Carte : heures de chaque point, écarts en rouge, « N étapes » dans l'en-tête ; sous les départs prévus, une ligne « maintenant, sans les étapes ».
+- Rappel « pars à … » 10 min avant le départ conseillé (événement `rappel_depart`).
+- Suivi du trajet après le rappel : le départ est supposé respecté ; en route, l'arrivée est recalculée quand les perturbations changent et chaque nouvelle prévision est annoncée (événement `prevision`, champ `en_route`). La veille dure jusqu'à l'arrivée prévue + 15 min.
+- Chaque alerte indique l'arrivée prévue, ou le retard prévu à la destination et aux étapes (`arrivee_prevue`, `ecarts`) ; le conseil porte `duree_min` et `parcours`.
+- Plan d'une ligne : sens des arrêts non desservis au survol.
+- Intégration continue : bouton « Run workflow ».
 
 ### Modifié
 
-- Avant le départ : une perturbation qui demande de partir avant maintenant donne une alerte (départ dès que possible, retard prévu) ; un départ à avancer d'au moins 3 min et encore à venir reste conseillé ; une perturbation qui disparaît recale le départ sans rien dire.
-- Sans conseil antérieur (redémarrage de Home Assistant pendant la veille), un départ déjà passé est supposé respecté.
-- Automatisation d'exemple : titre « 🔄 … : nouvelle prévision », plus de « pars à … » une fois en route.
-
-## [1.1.0b9] - 2026-11-24
-
-Pré-version de test.
-
-### Ajouté
-
-- Chaque alerte indique l'arrivée prévue, ou le retard prévu à la destination et aux étapes (événement : `arrivee_prevue`, `ecarts`).
-
-### Modifié
-
-- Le rappel ne conseille plus un départ déjà passé : si une perturbation demande de partir avant maintenant, il part de maintenant (retard prévu, une alerte) au lieu de conseiller un départ à avancer impossible. Un départ conseillé dont l'heure est passée reste figé.
-
-## [1.1.0b8] - 2026-11-24
-
-Pré-version de test.
-
-### Ajouté
-
-- Rappel « pars à … » 10 minutes avant le départ conseillé (nouveau type d'événement `rappel_depart`, une fois par veille), affiché par l'automatisation d'exemple.
-
-## [1.1.0b7] - 2026-11-24
-
-Pré-version de test.
+- Avant le départ : une perturbation qui demande de partir avant maintenant donne une alerte (départ dès que possible, retard prévu) ; un départ à avancer d'au moins 3 min et encore à venir reste conseillé ; une perturbation qui disparaît recale le départ sans rien dire. Un départ passé n'est jamais conseillé, et l'heure qui passe seule ne déclenche pas d'alerte.
+- Notifications plus courtes : « Arrivée 9 h 11 (58 min) · lignes · direct » en tête ; chaque lieu nommé une fois, là où on y va (« Pars de … », « 🚶 8 min jusqu'à <gare> », « 8 h 39 RER B → <gare> (9 h 05) », « 🚶 5 min → <destination> ») ; plus de lignes « Départ / Arrivée » ni d'arrivée répétée en pied.
+- Automatisation d'exemple : nouveaux types (« 🚶 pars à », « 🔄 nouvelle prévision »), plus de « pars à … » une fois en route, itinéraire de rechange avec ses heures, plus de condition « jour travaillé » (les jours viennent du trajet, jours fériés compris ou non).
+- Carte : l'écart avec l'itinéraire préféré s'affiche « arrivée N min plus tard / plus tôt ».
+- Les trajets existants sont repris au démarrage : le détour devient l'étape 1, son heure imposée une arrivée « à » cette heure. Les trajets à au plus une étape, sans fenêtre « entre » ou « à partir de » à la destination, gardent le calcul de la 1.0.0.
+- Travaux du soir : la coupure commence à l'heure du premier « dernier départ » annoncé dans le texte.
 
 ### Corrigé
 
-- Trajet à heure d'arrivée : une fois le départ conseillé passé, le rappel passait « en retard » (et l'alerte partait) s'il ne restait plus de départ à l'heure, alors que la personne était peut-être partie. Le rappel reste sur le départ conseillé.
-
-## [1.1.0b6] - 2026-11-24
-
-Pré-version de test.
-
-### Corrigé
-
-- Trajet à étapes tenable : il passait « en retard » (et l'alerte partait) deux minutes après chaque départ planifié, l'intégration recalculant au départ de maintenant sans savoir si la personne était partie. Le rappel garde le départ planifié ; seule une borne intenable dès la planification, ou une perturbation, déclenche l'alerte.
-
-## [1.1.0b5] - 2026-11-24
-
-Pré-version de test.
-
-### Corrigé
-
-- Trajet à étapes en retard : la notification disait « arrivée à <heure du départ planifié> impossible ». L'événement d'alerte porte maintenant l'heure visée à la destination et les écarts (« École 22 h 05 (+5 min) ») ; l'automatisation d'exemple les affiche (à reprendre dans la tienne).
-- Carte : heures de chaque point d'un trajet à étapes, écarts en rouge ; « N étapes » dans l'en-tête du trajet.
-- Trajet en retard : la mise à jour suivant l'alerte plantait, les trajets devenaient indisponibles et disparaissaient de la carte. L'alerte n'est plus renvoyée tant que le retard dure.
-
-## [1.1.0b4] - 2026-11-13
-
-Pré-version de test : les trajets à étapes sont calculés.
-
-### Ajouté
-
-- Calcul des trajets à étapes : heure de départ planifiée (départ le plus tard possible, puis enchaînement sans attente inutile ; « à partir de » tenu par une attente, « avant » pouvant être manqué), vérifiée tronçon par tronçon avec PRIM (lignes habituelles de chaque tronçon). Borne intenable : rien n'est sauté ni raccourci, retard le plus petit possible, point bloquant indiqué. Étapes retirées les jours où elles n'ont pas lieu.
-- Capteur du trajet : heures et écarts à chaque point (« horaires », « possible ») ; rappel « École 8 h 35 (+5 min) » sur la carte ; écarts dans les alertes.
-- Perturbations surveillées sur tous les tronçons du trajet.
-
-### Modifié
-
-- Les trajets à au plus une étape, sans fenêtre « entre » ou « à partir de » à la destination, gardent le calcul précédent.
-
-## [1.1.0b3] - 2026-11-12
-
-Pré-version de test.
-
-### Corrigé
-
-- Plans de ligne et cartes de trajet : un tronçon coupé est en pointillés de bout en bout, ses arrêts grisés (seuls ses bouts étaient marqués). Le calcul suit le réseau de la ligne d'arrêt en arrêt, voies parallèles comprises, sans déborder sur les branches.
-- Arrêts non desservis : petits ronds grisés, la ligne en pointillés jusqu'aux arrêts voisins.
-- Terminus au bout d'un tronçon coupé (plus aucun train) grisé ; les autres bouts restent desservis.
-- Plans de ligne sans trous, arrêts posés sur la ligne (et non au centre de leur zone d'arrêt).
-
-### Modifié
-
-- Travaux du soir : la coupure commence à l'heure du premier « dernier départ » annoncé dans le texte, PRIM faisant souvent commencer la période à 23 h (choix provisoire).
-
-## [1.1.0b2] - 2026-11-12
-
-Pré-version de test, comme la 1.1.0b1. Corrections de l'info trafic vérifiées sur un instantané de tout le réseau.
-
-### Ajouté
-
-- Plan d'une ligne : le sens des arrêts non desservis est indiqué au survol (« non desservi direction … »).
-
-### Corrigé
-
-- Gares sautées par des trains « passants » (RER C, bus déviés) : trafic perturbé et non interrompu ; ce sont les gares entre les deux voisines citées qui sont marquées, plus les voisines elles-mêmes.
-- Arrêts non desservis : « trafic perturbé » pour la ligne (elle roule), « trafic interrompu » pour un trajet qui monte ou descend à l'un d'eux. Avant, la même situation était rouge ou orange selon le transporteur.
-- Travaux du soir des RER et Transilien publiés « perturbée » mais annonçant le trafic interrompu : « trafic interrompu » pendant leurs créneaux.
-- Un même texte publié en plusieurs perturbations n'est affiché qu'une fois, avec tout ce qu'elles citent.
-- Arrêt non desservi marqué sur le plan même quand son nom diffère de celui du message (« Saint-Michel » / « Saint-Michel Notre-Dame ») ou quand le message cite un quai.
-- Pointillés (marche, tronçon interrompu) et arrêts non desservis lisibles en thème sombre : gris foncé cerclé de blanc.
-- Ancien trajet enregistré sans rechoisir son itinéraire : départ habituel, durée et résumé de la carte conservés.
-
-## [1.1.0b1] - 2026-11-12
-
-Pré-version de test : à installer à la place de la 1.0.0, retour possible à la 1.0.0 (les trajets restent lisibles par elle).
-
-### Ajouté
-
-- Trajets à étapes : un trajet est une suite de points (départ, étapes, destination). Pour chacun : façon d'y aller (transports, à pied, à vélo, en voiture), fenêtres d'arrivée et de départ (à partir de, avant, entre), temps minimum sur place, jours de l'étape, itinéraire habituel du tronçon en transports (ou « le plus rapide à chaque fois »).
-- Formulaire des trajets en menu (ajouter, modifier, supprimer, déplacer une étape ; nom, personne, jours ; terminer), avec le résumé du trajet en tête, mis à jour à chaque changement.
-- Intégration continue : bouton « Run workflow » (lancement manuel des tests et de la validation).
-
-### Modifié
-
-- Les trajets existants sont repris au démarrage : le détour devient l'étape 1, son heure imposée une arrivée « à » cette heure.
-
-### Limites connues
-
-- Le calcul des horaires ne tient compte que de la première étape (plusieurs étapes : prochaine pré-version).
-
-### Corrigé
-
-- Carte d'un trajet avec détour : le chemin jusqu'au détour (à pied, à vélo ou en voiture) est dessiné ; seule la suite après le détour l'était.
-- Cartes : une ligne avec des arrêts non desservis n'est plus dessinée entièrement en pointillés. Les arrêts non desservis sont marqués (rond gris, nom au survol) et la ligne reste pleine ; seule une interruption coupe la ligne (en entier, ou entre les arrêts cités).
-- Erreur « binary_sensor.workday_sensor … missing or not currently available » au démarrage : Workday n'est plus interrogé avant d'être chargé (jours fériés tirés du calendrier français en attendant).
+- Info trafic, vérifiée sur un instantané de tout le réseau : gares sautées par des trains « passants » (trafic perturbé, gares concernées marquées) ; arrêts non desservis (« perturbé » pour la ligne, « interrompu » pour un trajet qui y monte ou descend) ; travaux du soir annonçant le trafic interrompu ; un même texte publié plusieurs fois affiché une seule fois ; arrêt non desservi reconnu malgré un nom différent ou un quai cité.
+- Plans de ligne et cartes de trajet : tronçon coupé en pointillés de bout en bout (voies parallèles comprises, sans déborder sur les branches), arrêts non desservis en petits ronds gris, terminus coupé grisé, plans sans trous, arrêts posés sur la ligne, lisibles en thème sombre ; chemin jusqu'au détour dessiné.
+- Ancien trajet enregistré sans rechoisir son itinéraire : départ habituel, durée et résumé conservés.
+- Erreur « binary_sensor.workday_sensor … missing » au démarrage : Workday n'est plus interrogé avant d'être chargé.
 
 ## [1.0.0] - 2026-11-10
 
