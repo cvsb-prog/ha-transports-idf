@@ -4,7 +4,7 @@ from __future__ import annotations
 
 DOMAIN = "transports_idf"
 NOM = "Transports IDF"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 BASE_URL = "https://prim.iledefrance-mobilites.fr/marketplace"
 NAVITIA = f"{BASE_URL}/v2/navitia"
@@ -88,6 +88,8 @@ MODES_DETOUR = {"marche": "walking", "velo": "bike", "voiture": "car"}
 
 # Écart à partir duquel on conseille de partir plus tôt / un autre itinéraire
 ECART_MINUTES = 3
+# Rappel « pars dans 10 min » : envoyé une fois, ce nombre de minutes avant le départ conseillé.
+RAPPEL_MINUTES = 10
 
 # Événement d'alerte, exploité par une automatisation
 EVENEMENT_ALERTE = f"{DOMAIN}_alerte"

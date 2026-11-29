@@ -46,6 +46,7 @@ class ErreurQuota(ErreurPrim):
 
 
 _PLANS_COMPLETS: dict[str, tuple[datetime, dict[str, Any]]] = {}
+_TRACES_DIRECTES: dict[tuple[str, str, str], tuple[datetime, dict[str, Any] | None]] = {}
 
 
 class ClientPrim:
@@ -127,6 +128,39 @@ class ClientPrim:
         """Durée à pied (secondes) calculée par le calculateur, None si pas de solution."""
         return await self.temps_direct(f"{lon};{lat}", zone_id, "walking")
 
+    async def trace_directe(self, depart: str, arrivee: str, mode: str) -> dict[str, Any] | None:
+        """Tracé d'un trajet direct à pied (walking), à vélo (bike) ou en voiture (car), gardé une semaine.
+
+        → {"trace": [[lat, lon], …], "de": [lat, lon], "vers": [lat, lon]} ou None.
+        """
+        cle = (depart, arrivee, mode)
+        deja = _TRACES_DIRECTES.get(cle)
+        if deja and datetime.now(UTC) - deja[0] < timedelta(days=7):
+            return deja[1]
+        params = [
+            ("from", depart),
+            ("to", arrivee),
+            ("direct_path", "only"),
+            ("direct_path_mode[]", mode),
+            ("first_section_mode[]", mode),
+            ("last_section_mode[]", mode),
+        ]
+        donnees = await self._get(f"{NAVITIA}/journeys", params)
+        journeys = [j for j in donnees.get("journeys", []) if isinstance(j.get("duration"), int)]
+        sortie = None
+        if journeys:
+            j = min(journeys, key=lambda x: x["duration"])
+            points: list[list[float]] = []
+            for s in j.get("sections") or []:
+                t, _ = _trace(s, 150)
+                points += t[1:] if points and t and t[0] == points[-1] else t
+            if len(points) > 1:
+                sortie = {"trace": points, "de": points[0], "vers": points[-1]}
+        if len(_TRACES_DIRECTES) > 100:
+            _TRACES_DIRECTES.clear()
+        _TRACES_DIRECTES[cle] = (datetime.now(UTC), sortie)
+        return sortie
+
     async def temps_direct(self, depart: str, arrivee: str, mode: str) -> int | None:
         """Durée (secondes) d'un trajet direct à pied (walking), à vélo (bike) ou en voiture (car)."""
         params = [
@@ -182,6 +216,8 @@ class ClientPrim:
         plan = {
             **brut,
             "traces": _alleger_tout(traces, 2500),
+            # Arrêts aux deux bouts de chaque tracé (indices dans « arrets ») : le réseau de la ligne pour les cartes.
+            "aretes": [[a, b] for a, b in troncons] if troncons else [],
             "graphe": {"noeuds": noeuds, "troncons": [[a, b, t] for (a, b), t in troncons.items()]},
         }
         _LOGGER.debug("Plan de %s : %d formes → %d tronçons, %d arrêts", ligne_id, len(brut["traces"]), len(troncons), len(noeuds))
@@ -624,6 +660,31 @@ def cles_arret(objet: Any) -> set[str]:
     return cles
 
 
+def noms_cites(objet: Any) -> set[str]:
+    """Noms comparables d'un arrêt cité par une perturbation (objet PT ou arrêt impacté, quai ou zone)."""
+    if not isinstance(objet, dict):
+        return set()
+    sous = [objet.get(objet.get("embedded_type") or ""), objet.get("stop_point"), objet.get("stop_area")]
+    return {c[2:] for o in [objet, *sous] if isinstance(o, dict) for c in cles_arret(o) if c.startswith("n:")}
+
+
+def zones_citees(objet: Any) -> set[str]:
+    """Identifiants des zones d'arrêt (stop_area) d'un arrêt cité, quai compris (sa zone), pour les plans de ligne."""
+    if not isinstance(objet, dict):
+        return set()
+    sous = [objet.get(objet.get("embedded_type") or ""), objet.get("stop_point"), objet.get("stop_area")]
+    sortie = set()
+    for o in [objet, *sous]:
+        if not isinstance(o, dict):
+            continue
+        if str(o.get("id") or "").startswith("stop_area:"):
+            sortie.add(o["id"])
+        zone = o.get("stop_area")
+        if isinstance(zone, dict) and zone.get("id"):
+            sortie.add(zone["id"])
+    return sortie
+
+
 def cles_perturbation(objet: Any) -> set[str]:
     """Clés d'un arrêt cité par une perturbation.
 
@@ -915,11 +976,25 @@ def lignes_touchees(donnees: Any) -> dict[str, set[str]]:
     return sortie
 
 
-def niveau_perturbation(p: dict[str, Any]) -> str | None:
-    """interrompu / perturbe / travaux, ou None pour une simple information."""
+_TRAFIC_INTERROMPU = re.compile(r"trafic\s+(?:est\s+|sera\s+)?interrompu", re.I)
+
+
+def niveau_perturbation(p: dict[str, Any], pour_trajet: bool = False) -> str | None:
+    """interrompu / perturbe / travaux, ou None pour une simple information.
+
+    Arrêts non desservis (portée « arrets ») : la ligne roule, donc « perturbé » pour la ligne ; mais
+    « interrompu » pour un trajet qui monte ou descend à l'un de ces arrêts (pour_trajet, après pertinente()).
+    """
     effet = p.get("effet") or "UNKNOWN_EFFECT"
     travaux = "travaux" in f"{p.get('cause') or ''} {p.get('titre') or ''}".lower() or "works" in (p.get("cause") or "").lower()
-    if effet == "NO_SERVICE" or (p.get("gravite") or "").lower().startswith("bloquant"):
+    gravite = (p.get("gravite") or "").lower()
+    arrets_seuls = p.get("portee") == "arrets"
+    # « Bloquante passante » : les trains passent sans s'arrêter à certaines gares, la ligne roule.
+    bloquante = effet == "NO_SERVICE" or (gravite.startswith("bloquant") and "passant" not in gravite)
+    if bloquante and not (arrets_seuls and not pour_trajet):
+        return "interrompu"
+    # Travaux du soir publiés « perturbée » alors que le texte annonce le trafic interrompu (RER, Transilien).
+    if not arrets_seuls and _TRAFIC_INTERROMPU.search(f"{p.get('titre') or ''} {(p.get('message') or '')[:400]}"):
         return "interrompu"
     if effet not in EFFETS_INFO:
         return "perturbe"
@@ -974,13 +1049,13 @@ def analyser_itineraires(donnees: Any) -> list[dict[str, Any]]:
                 sections.append(section)
                 bouts = cles_arret(s.get("from")) | cles_arret(s.get("to"))
                 arrets: set[str] = set(bouts)
-                points_arret = []  # [nom comparable, lat, lon] des arrêts parcourus (portion interrompue sur la carte)
+                points_arret = []  # [nom comparable, lat, lon, nom] des arrêts parcourus (portion interrompue sur la carte)
                 for sdt in s.get("stop_date_times", []) or []:
                     arrets |= cles_arret(sdt.get("stop_point"))
                     sp = sdt.get("stop_point") or {}
                     c = sp.get("coord") or (sp.get("stop_area") or {}).get("coord") or {}
                     try:
-                        points_arret.append([_nom_arret(sp.get("name")), round(float(c["lat"]), 5), round(float(c["lon"]), 5)])
+                        points_arret.append([_nom_arret(sp.get("name")), round(float(c["lat"]), 5), round(float(c["lon"]), 5), sp.get("name")])
                     except (KeyError, TypeError, ValueError):
                         pass
                 trace, douteux = _trace(s, 120, [[p[1], p[2]] for p in points_arret])
@@ -1036,7 +1111,9 @@ def analyser_itineraires(donnees: Any) -> list[dict[str, Any]]:
                 "sections": sections,
                 "etapes": etapes,
                 "resume": resume_itineraire(sections, j.get("duration"), j.get("nb_transfers")),
-                "texte": texte_itineraire(etapes, j.get("departure_date_time"), j.get("arrival_date_time")),
+                "texte": texte_itineraire(etapes, j.get("departure_date_time"), j.get("arrival_date_time"),
+                                          ((j.get("sections") or [{}])[0].get("from") or {}).get("name"),
+                                          ((j.get("sections") or [{}])[-1].get("to") or {}).get("name")),
             }
         )
     return sortie
@@ -1045,23 +1122,37 @@ def analyser_itineraires(donnees: Any) -> list[dict[str, Any]]:
 ICONES_MODE = {"marche": "🚶", "velo": "🚲", "voiture": "🚗", "transports": "🚌"}
 
 
-def texte_itineraire(etapes: list[dict[str, Any]], depart: Any = None, arrivee: Any = None) -> str:
-    """Version texte des étapes, pour les notifications (une étape par ligne)."""
-    lignes = []
-    if heure_navitia(depart):
-        lignes.append(f"Départ {heure_navitia(depart)}")
-    for e in etapes:
+def texte_itineraire(etapes: list[dict[str, Any]], depart: Any = None, arrivee: Any = None, origine: str | None = None, destination: str | None = None) -> str:
+    """Version texte des étapes, pour les notifications (une étape par ligne).
+
+    Chaque lieu est nommé une fois, là où on y va : « Pars de … », « 🚶 8 min jusqu'à <gare> », puis
+    « 8 h 39 RER B → <gare d'arrivée> (9 h 05) » sans renommer la gare de départ, et « 🚶 5 min → <destination> »
+    pour finir. Pas de ligne « Départ / Arrivée » : le titre et l'en-tête de la notification les donnent.
+    depart et arrivee restent acceptés pour compatibilité.
+    """
+    lignes, ici = [], origine
+    if origine:
+        lignes.append(f"Pars de {origine}")
+    for n, e in enumerate(etapes):
+        dernier = n == len(etapes) - 1
         if e["type"] == "detour":
             lignes.append(f"{ICONES_MODE.get(e.get('mode'), '🚶')} {e['duree']} min jusqu'à {e.get('vers')}")
+            ici = e.get("vers")
         elif e["type"] == "pause":
-            lignes.append(f"⏸ {e['duree']} min à {e.get('lieu')}" + (f", reprise {e['reprise']}" if e.get("reprise") else ""))
+            lieu = f" à {e.get('lieu')}" if e.get("lieu") and e.get("lieu") != ici else ""
+            lignes.append(f"⏸ {e['duree']} min{lieu}" + (f", reprise {e['reprise']}" if e.get("reprise") else ""))
+            ici = e.get("lieu") or ici
         elif e["type"] == "marche":
-            lignes.append(f"🚶 {e['duree']} min" + (f" jusqu'à {e['vers']}" if e.get("vers") else ""))
+            if dernier and destination:
+                lignes.append(f"🚶 {e['duree']} min → {destination}")
+            else:
+                lignes.append(f"🚶 {e['duree']} min" + (f" jusqu'à {e['vers']}" if e.get("vers") else ""))
+            ici = e.get("vers") or ici
         else:
             ligne = f"{e.get('mode') or ''} {e.get('nom') or ''}".strip()
-            lignes.append(f"{e.get('depart') or '?'} {ligne} à {e.get('de')} → {e.get('vers')} ({e.get('arrivee') or '?'})")
-    if heure_navitia(arrivee):
-        lignes.append(f"Arrivée {heure_navitia(arrivee)}")
+            de = f" {e.get('de')}" if e.get("de") and e.get("de") != ici else ""
+            lignes.append(f"{e.get('depart') or '?'} {ligne}{de} → {e.get('vers')} ({e.get('arrivee') or '?'})")
+            ici = e.get("vers")
     return "\n".join(lignes)
 
 
@@ -1108,11 +1199,28 @@ def perimee_selon_texte(titre: str, aujourdhui: date) -> bool:
     return fin < aujourdhui
 
 
-def _periodes(d: dict[str, Any]) -> list[tuple[datetime, datetime]]:
-    return [
-        (date_navitia(p.get("begin")) or datetime.min, date_navitia(p.get("end")) or datetime.max)
-        for p in d.get("application_periods") or []
-    ]
+_DERNIER_DEPART = re.compile(
+    r"derni(?:er|ère)s?\s+(?:départ|train|circulation|bus)s?[^.\n]{0,100}?(\d{1,2})\s*h\s*(\d{2})", re.I
+)
+
+
+def avancer_periodes(periodes: list[list[Any]], texte: str) -> list[list[Any]]:
+    """Travaux du soir : PRIM fait souvent commencer la période plus tard que le texte (« dernier départ à 21h41 »,
+    période à partir de 23 h). Le début d'une période du soir est avancé à l'heure du premier dernier départ annoncé.
+
+    Choix provisoire (pas d'avis ferme) : facile à retirer, il ne touche que les débuts de période après 18 h.
+    """
+    heures = sorted((int(h), int(m)) for h, m in _DERNIER_DEPART.findall(texte or "") if 18 <= int(h) <= 23 and int(m) < 60)
+    if not heures:
+        return periodes
+    h, m = heures[0]
+    sortie = []
+    for debut, fin in periodes:
+        d = date_navitia(debut)
+        if d is not None and d.hour >= 18 and (d.hour, d.minute) > (h, m):
+            debut = d.replace(hour=h, minute=m, second=0).strftime("%Y%m%dT%H%M%S")
+        sortie.append([debut, fin])
+    return sortie
 
 
 def active_a(p: dict[str, Any], quand: datetime) -> bool:
@@ -1121,9 +1229,9 @@ def active_a(p: dict[str, Any], quand: datetime) -> bool:
     return not periodes or any(a <= quand <= b for a, b in periodes)
 
 
-def _portees(donnees: Any) -> dict[str, set[str]]:
-    """line_reports : arrêts (zones / points) auxquels chaque perturbation est rattachée."""
-    sortie: dict[str, set[str]] = {}
+def _portees(donnees: Any) -> dict[str, tuple[set[str], set[str], set[str]]]:
+    """line_reports : arrêts auxquels chaque perturbation est rattachée → (clés, noms, zones d'arrêt)."""
+    sortie: dict[str, tuple[set[str], set[str], set[str]]] = {}
     for rapport in (donnees or {}).get("line_reports", []) or []:
         for po in rapport.get("pt_objects", []) or []:
             type_ = po.get("embedded_type")
@@ -1132,7 +1240,10 @@ def _portees(donnees: Any) -> dict[str, set[str]]:
             interieur = po.get(type_) or {}
             ids = {l.get("id") for o in (po, interieur) for l in (o.get("links") or []) if l.get("type") == "disruption" and l.get("id")}
             for i in ids:
-                sortie.setdefault(i, set()).update(cles_perturbation(po))
+                cles, noms, zones = sortie.setdefault(i, (set(), set(), set()))
+                cles |= cles_perturbation(po)
+                noms |= noms_cites(po)
+                zones |= zones_citees(po)
     return sortie
 
 
@@ -1149,9 +1260,6 @@ def analyser_perturbations(donnees: Any, maintenant: datetime | None = None, hor
     for d in (donnees or {}).get("disruptions", []) or []:
         if d.get("status") not in (None, "active", "future"):
             continue
-        periodes = _periodes(d)
-        if periodes and not any(a <= fin_horizon and maintenant <= b for a, b in periodes):
-            continue
         messages = d.get("messages") or []
         titre = next(
             (
@@ -1163,32 +1271,65 @@ def analyser_perturbations(donnees: Any, maintenant: datetime | None = None, hor
             None,
         )
         corps = max((_texte(m.get("text")) for m in messages), key=len, default="")
+        periodes_txt = avancer_periodes([[p.get("begin"), p.get("end")] for p in d.get("application_periods") or []], f"{titre or ''} {corps}")
+        periodes = [(date_navitia(a) or datetime.min, date_navitia(b) or datetime.max) for a, b in periodes_txt]
+        if periodes and not any(a <= fin_horizon and maintenant <= b for a, b in periodes):
+            continue
         gravite = d.get("severity") or {}
         ident = d.get("id") or d.get("disruption_id")
         lignes, troncon, arrets, routes, ligne_entiere = [], set(), set(), set(), False
+        noms_troncon, noms_arrets = set(), set()
+        zones_troncon, zones_arrets = set(), set()
+        sauts: list[dict[str, Any]] = []  # tronçons parcourus sans arrêt : gares entre « de » et « vers » non desservies
+        coupures: list[dict[str, Any]] = []  # tronçons coupés décrits par leurs deux bouts (pour les plans de ligne)
+        passante = "passant" in (gravite.get("name") or "").lower()
         for o in d.get("impacted_objects", []) or []:
             po = o.get("pt_object") or {}
             type_ = po.get("embedded_type")
             arrets_o = set().union(*(cles_perturbation(x) for x in o.get("impacted_stops") or [])) if o.get("impacted_stops") else set()
+            # Noms des arrêts cités, pour les cartes (un quai n'est identifié que par son id ci-dessus).
+            noms_o = set().union(*(noms_cites(x) for x in o.get("impacted_stops") or []))
+            zones_o = set().union(*(zones_citees(x) for x in o.get("impacted_stops") or []))
             if type_ == "line":
                 lignes.append(po.get("id"))
             if type_ == "route" and po.get("id"):
                 routes.add(po["id"])
             if type_ in ("line", "route", "network"):
                 section = o.get("impacted_section") or o.get("impacted_rail_section")
-                if section:
+                if section and passante and not arrets_o:
+                    # PRIM découpe : un message par gare sautée, décrite par ses deux voisines (non comprises).
+                    routes |= {r.get("id") for r in section.get("routes") or [] if r.get("id")}
+                    bout = lambda x: {"noms": sorted(noms_cites(x)), "zones": sorted(zones_citees(x))}  # noqa: E731
+                    # Sens concerné (un seul, le plus souvent) : nom de la direction des parcours cités.
+                    sens = sorted({r.get("name") or (r.get("direction") or {}).get("name") or "" for r in section.get("routes") or []} - {""})
+                    sauts.append({"de": bout(section.get("from")), "vers": bout(section.get("to")), "direction": sens[0] if len(sens) == 1 else None})
+                elif section:
                     routes |= {r.get("id") for r in section.get("routes") or [] if r.get("id")}
                     # Les quais touchés (propres à un sens) s'ils sont donnés, sinon les deux bouts du tronçon.
                     troncon |= arrets_o or (cles_arret(section.get("from")) | cles_arret(section.get("to")))
+                    bouts = noms_cites(section.get("from")) | noms_cites(section.get("to"))
+                    noms_troncon |= noms_o or bouts
+                    if not noms_o:
+                        bout2 = lambda x: {"noms": sorted(noms_cites(x)), "zones": sorted(zones_citees(x))}  # noqa: E731
+                        coupures.append({"de": bout2(section.get("from")), "vers": bout2(section.get("to"))})
+                    zones_troncon |= zones_o or (zones_citees(section.get("from")) | zones_citees(section.get("to")))
                 elif arrets_o:
                     arrets |= arrets_o
+                    noms_arrets |= noms_o
+                    zones_arrets |= zones_o
                 else:
                     ligne_entiere = True
             elif type_ in ("stop_area", "stop_point"):
                 arrets |= cles_perturbation(po) | arrets_o
-        if ligne_entiere and not troncon and not arrets and rattachees.get(ident):
+                noms_arrets |= noms_o | noms_cites(po)
+                zones_arrets |= zones_o | zones_citees(po)
+        if ligne_entiere and not troncon and not arrets and not sauts and rattachees.get(ident):
             # Rattachée à la ligne, mais publiée sur certains arrêts seulement (ex. station non desservie).
-            ligne_entiere, arrets = False, set(rattachees[ident])
+            cles, noms, zones = rattachees[ident]
+            ligne_entiere, arrets = False, set(cles)
+            # Un quai n'est connu que par son id : on garde aussi son nom et sa zone d'arrêt pour les cartes.
+            noms_arrets |= noms | {c[2:] for c in arrets if c.startswith("n:")}
+            zones_arrets |= zones
         titre = titre or corps[:120]
         sortie.append(
             {
@@ -1201,12 +1342,18 @@ def analyser_perturbations(donnees: Any, maintenant: datetime | None = None, hor
                 "information": (gravite.get("effect") or "UNKNOWN_EFFECT") in EFFETS_INFO,
                 "lignes": [l for l in lignes if l],
                 "fin": next((p.get("end") for p in d.get("application_periods") or [] if p.get("end")), None),
-                "periodes": [[p.get("begin"), p.get("end")] for p in d.get("application_periods") or []],
+                "periodes": periodes_txt,
                 # Des arrêts ou un tronçon précisés l'emportent sur la simple mention de la ligne.
-                "portee": "troncon" if troncon else ("arrets" if arrets else "ligne"),
+                "portee": "troncon" if troncon else ("arrets" if arrets or sauts else "ligne"),
+                "sauts": sauts,
+                "coupures": coupures,
                 "troncon": sorted(troncon),
                 "routes": sorted(routes),
                 "arrets": sorted(arrets),
+                "noms_troncon": sorted(noms_troncon),
+                "noms_arrets": sorted(noms_arrets),
+                "zones_troncon": sorted(zones_troncon),
+                "zones_arrets": sorted(zones_arrets),
                 "equipement": bool(_EQUIPEMENT.search(f"{titre} {corps[:200]}")),
                 "perimee": perimee_selon_texte(titre, maintenant.date()),
             }
@@ -1266,27 +1413,49 @@ def pertinente(p: dict[str, Any], etape: dict[str, Any], quand: datetime | None 
     return bool(p.get("arrets") and set(p["arrets"]) & bouts)
 
 
-def niveau_message(p: dict[str, Any]) -> str | None:
+def niveau_message(p: dict[str, Any], pour_trajet: bool = False) -> str | None:
     """Niveau affiché d'un message : interrompu / perturbe / travaux / equipement, ou None (simple information)."""
-    return "equipement" if p.get("equipement") else niveau_perturbation(p)
+    return "equipement" if p.get("equipement") else niveau_perturbation(p, pour_trajet)
 
 
-def messages_affiches(perts: list[dict[str, Any]], ignorer_info: bool = True) -> list[dict[str, Any]]:
-    """Messages dédoublonnés (même titre et même texte), du plus grave au moins grave, équipements à la fin."""
+def messages_affiches(perts: list[dict[str, Any]], ignorer_info: bool = True, pour_trajet: bool = False) -> list[dict[str, Any]]:
+    """Messages dédoublonnés (même titre et même texte), du plus grave au moins grave, équipements à la fin.
+
+    pour_trajet : messages d'une étape (déjà filtrés par pertinente()) ; un arrêt non desservi y est bloquant.
+    """
     ordre = {"interrompu": 0, "perturbe": 1, "travaux": 2, None: 3, "equipement": 4}
     vus: dict[tuple[str, str], dict[str, Any]] = {}
     for p in perts:
-        niveau = niveau_message(p)
+        niveau = niveau_message(p, pour_trajet)
         if niveau is None and ignorer_info:
             continue
         cle = (normaliser(p.get("titre")), normaliser(p.get("message")))
-        if cle in vus:
-            continue
-        touches = sorted({c[2:] for c in (p.get("troncon") or []) + (p.get("arrets") or []) if c.startswith("n:")})
-        vus[cle] = {
+        troncon = {c[2:] for c in p.get("troncon") or [] if c.startswith("n:")} | set(p.get("noms_troncon") or [])
+        arrets = {c[2:] for c in p.get("arrets") or [] if c.startswith("n:")} | set(p.get("noms_arrets") or [])
+        m = {
             "id": p.get("id"), "titre": p.get("titre"), "message": p.get("message") if p.get("message") != p.get("titre") else "",
-            "niveau": niveau, "fin": p.get("fin"), "arrets_touches": touches,
+            "niveau": niveau, "fin": p.get("fin"),
+            # portee : ligne (toute la ligne coupée), troncon (coupée entre des arrêts), arrets (arrêts non desservis, la ligne roule).
+            "portee": p.get("portee") or "ligne",
+            "troncon_touche": sorted(troncon),
+            "arrets_touches": sorted(troncon | arrets),
+            # Zones d'arrêt (stop_area) citées : le plan d'une ligne compare ses arrêts par identifiant d'abord.
+            "zones_troncon": sorted(set(p.get("zones_troncon") or []) | {c for c in p.get("troncon") or [] if c.startswith("stop_area:")}),
+            "zones_touchees": sorted(set(p.get("zones_troncon") or []) | set(p.get("zones_arrets") or []) | {c for c in (p.get("troncon") or []) + (p.get("arrets") or []) if c.startswith("stop_area:")}),
+            "sauts": list(p.get("sauts") or []),
+            "coupures": list(p.get("coupures") or []),
         }
+        deja = vus.get(cle)
+        if deja is None:
+            vus[cle] = m
+            continue
+        # Même texte publié en plusieurs perturbations (une par gare, par tronçon…) : on réunit ce qu'elles citent.
+        for k in ("troncon_touche", "arrets_touches", "zones_troncon", "zones_touchees"):
+            deja[k] = sorted(set(deja[k]) | set(m[k]))
+        deja["sauts"] += [x for x in m["sauts"] if x not in deja["sauts"]]
+        deja["coupures"] += [x for x in m["coupures"] if x not in deja["coupures"]]
+        portees = ("arrets", "troncon", "ligne")
+        deja["portee"] = max(deja["portee"], m["portee"], key=portees.index)
     return sorted(vus.values(), key=lambda m: ordre.get(m["niveau"], 3))
 
 
